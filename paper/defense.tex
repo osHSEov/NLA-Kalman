@@ -1,0 +1,134 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usetheme{default}
+\definecolor{teal}{HTML}{075958}
+\setbeamercolor{structure}{fg=teal}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\usepackage{booktabs,amsmath}
+\title{When does square-root Kalman filtering pay off?}
+\subtitle{Conditioning, precision and the cost of dense updates}
+\date{Numerical Linear Algebra}
+\begin{document}
+\begin{frame}
+\titlepage
+\centering Same observations and model. Four algebraically equivalent filters.
+\end{frame}
+\begin{frame}{What can a position sensor tell us about velocity?}
+GPS measures position. We want an estimate of both position and velocity using only the observations available so far.
+\[
+ x_k=Fx_{k-1}+b+Bw_k,\qquad z_k=Hx_k+Vv_k .
+\]
+$x_k$ is the hidden state, $z_k$ the observation. $F$ propagates motion, $b$ is known forcing and $H$ maps state to sensor output. Independent standard Gaussian noises give $Q=BB^\top$ and $R=VV^\top$.
+\medskip
+
+With a Gaussian prior the Kalman filter returns the conditional mean $\hat x_k$ and covariance $P_k$. The variance in direction $u$ is $u^\top P_k u$. How accurately does each implementation compute these outputs?
+\end{frame}
+\begin{frame}{A Kalman step predicts, then corrects}
+\textbf{Predict} from the previous posterior $(\hat x,P)$:
+\[
+ \hat x^-=F\hat x+b,\qquad P^-=FPF^\top+Q .
+\]
+\textbf{Compare} the observation with its prediction:
+\[
+ r=z-H\hat x^-,\qquad S=HP^-H^\top+R .
+\]
+\textbf{Correct} using the gain $K$:
+\[
+ KS=P^-H^\top,\qquad \hat x^+=\hat x^-+Kr,\qquad P^+=(I-KH)P^- .
+\]
+A positive semidefinite covariance gives a nonnegative variance in every direction. Rounding can violate this property. Nearly dependent measurements also make the solve with $S$ sensitive.
+\end{frame}
+\begin{frame}[fragile]{Worked example: the first GPS observation}
+For $x=(p,v)^\top$, the sampling interval is 2 s. GPS observes $p$ with noise standard deviation 20 m. Acceleration has mean and standard deviation $0.2$ m/s$^2$.
+\[
+ F=\begin{pmatrix}1&2\\0&1\end{pmatrix},\quad G=(2,2)^\top,\quad
+ H=(1,0),\quad b=0.2G,\quad B=0.2G.
+\]
+From $(2,0)^\top$, $P_0=100I$, predict $(2.4,0.4)^\top$. The observation 34.557 m gives a residual of 32.157 m. The gain updates both coordinates to approximately $(20.27,7.55)^\top$.
+\begin{verbatim}
+C = P_pred @ H.T
+S = H @ C + R
+K = cho_solve(cho_factor(S, lower=True), C.T).T
+x_post = x_pred + K @ (z - H @ x_pred)
+\end{verbatim}
+\end{frame}
+\begin{frame}{Covariance, Joseph and the factorized update}
+Covariance KF and Joseph solve the same innovation system via Cholesky. With $A=I-KH$, their covariance updates are $AP^-$ and $AP^-A^\top+KRK^\top$.
+\[
+\mathcal L\!\begin{pmatrix}V&HL^-\\0&L^-\end{pmatrix}
+=\begin{pmatrix}L_S&0\\C&L^+\end{pmatrix},
+\quad
+\hat x^+=\hat x^-+C(L_S^{-1}r).
+\]
+Here $\mathcal L(M)$ is the transposed triangular factor from QR of $M^\top$.
+The time update uses $\mathcal L([FL^+,B])$, including rank-one process noise.
+\vfill
+SVD-KF uses three spectral factorizations per step (Kulikova \& Tsyganova, 2017, Eqs.~18--23).
+\end{frame}
+\begin{frame}{Two measurements become nearly redundant}
+The four-state satellite benchmark uses
+\[
+F=\begin{pmatrix}1&1&.5&.5\\0&1&1&1\\0&0&1&0\\0&0&0&.606\end{pmatrix},\quad
+H=\begin{pmatrix}1&1&1&1\\1&1&1&1+\delta\end{pmatrix}.
+\]
+Only the fourth state receives process noise (variance 0.0063).
+Start from $x_0\sim N(0,I_4)$ and take $R=\delta^2 I_2$. As $\delta$ decreases, the sensors see almost the same state projection.
+\medskip
+
+We compare estimates with simulated truth (root mean squared error, RMSE) and covariance with an independent 80-digit computation on the same rounded inputs. These measure different sources of error.
+\par\smallskip\footnotesize Kulikova \& Tsyganova (2017), Examples 1--2, doi:10.1049/iet-cta.2016.1282.
+\end{frame}
+\begin{frame}{Satellite: where the full covariance recursion breaks}
+\begin{columns}
+\column{.63\linewidth}\includegraphics[width=\linewidth]{../figures/satellite.png}
+\column{.35\linewidth}
+500 paths, 100 updates, 14 noise levels. Crosses indicate interrupted runs.
+
+\medskip At $\delta=10^{-8}$ in float64 both Cholesky solves failed on the first update. QR finished.
+
+\medskip The published failure threshold reproduced. The published absolute RMSE did not.
+\end{columns}
+\end{frame}
+\begin{frame}{Nearly identical state RMSE can hide inaccurate uncertainty}
+Float64, $\delta=10^{-7}$. Maximum relative errors over 100 updates.
+\begin{center}\begin{tabular}{lrrr}
+\toprule Method & State RMSE & Covariance error & Weakest variance error\\\midrule
+Covariance & 0.16353 & $1.67\,10^{-3}$ & $5.32\,10^{4}$\\
+Joseph & 0.16353 & $5.63\,10^{-5}$ & 0.056\\
+QR & 0.16355 & $1.62\,10^{-9}$ & $6.80\,10^{-9}$\\
+SVD & 0.16355 & $2.43\,10^{-10}$ & 0.648\\\bottomrule
+\end{tabular}\end{center}
+The weakest variance is measured along the minimum-eigenvalue direction of the 80-digit posterior covariance.
+\end{frame}
+\begin{frame}{Change the units, keep the physical problem}
+\includegraphics[width=.94\linewidth]{../figures/scaling.png}
+\par\small For a stable four-state model with two sensors, set $x^\prime=Dx$, with diagonal scales from 1 to $10^j$. Transform the system consistently. The maximum condition number of the transformed posterior reaches $1.88\,10^{24}$ while that of the innovation stays near 2.5. Errors are evaluated in the original coordinates.
+\end{frame}
+\begin{frame}{The cost of dense updates}
+\includegraphics[width=.93\linewidth]{../figures/cost.png}
+\par\small Random dense $F$ with eigenvalues from 0.65 to 0.99, Gaussian $H$, $Q=0.12^2I$, $R=0.3^2I$. Same data and single-thread settings. Five timing replicates. The stored state and dense covariance factor take equal space across methods.
+\end{frame}
+\begin{frame}{From position tracking to radar and solar observations}
+\textbf{Radar.} The state contains planar position and velocity. Two constant-velocity blocks predict motion every 2 s. Range $d$ and bearing $\theta$ give the position observation $(d\sin\theta,d\cos\theta)$. Its noise covariance is approximated by
+\[
+ R_k=J_k\,\mathrm{diag}(\sigma_d^2,\sigma_\theta^2)\,J_k^\top,
+\]
+where $J_k$ is the Jacobian of the coordinate conversion. A diffuse prior $P_0=10^{10}I$ makes the first updates numerically demanding.
+\medskip
+
+\textbf{Solar radio flux.} A second two-state model tracks monthly level and slope. The sensor observes the level. On the final 178 months, the one-step RMSE was 14.30 in original units; forecasting the previous observation gave 11.87.
+\end{frame}
+\begin{frame}{Two practical regimes}
+\textbf{Train GPS, original units.} All four filters achieve a one-step RMSE of 23.48 m. The largest float32 position difference from Joseph64 is 1.56 mm. There is no independent velocity ground truth.
+\medskip
+
+\textbf{Radar, 3500 m initial range, 50 m range noise, 0.0015 rad angular noise.}
+\begin{center}\begin{tabular}{lrr}
+\toprule Float32 & Completed tracks & Position RMSE (m)\\\midrule
+Covariance / Joseph & 0 / 500 each & ---\\
+QR / SVD & 500 / 500 each & 29.48\\\bottomrule
+\end{tabular}\end{center}
+\medskip
+Report completion, uncertainty error and physical error together. The preferred implementation depends on the accuracy required of each output.
+\end{frame}
+\end{document}
